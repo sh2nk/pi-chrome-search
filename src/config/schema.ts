@@ -42,9 +42,6 @@ export const CONFIG_SPEC: Spec = {
       fields: {
         focus: { kind: "enum", values: ["session", "always", "never"] },
         raiseOnPrompt: { kind: "enum", values: ["auto", "never"] },
-        panel: BOOL,
-        follow: { kind: "enum", values: ["work", "anchor", "never"] },
-        idleMs: NUM(0, true, 60_000),
       },
     },
     humanize: { kind: "enum", values: ["auto", "always", "typing"] },

@@ -255,7 +255,7 @@ if (manifest !== null) {
   }
   if (manifest.publishConfig?.access !== "public") packaging.push({ file: "package.json", line: 0, rule: "publishConfig", detail: "access" });
   if (manifest.publishConfig?.provenance !== true) packaging.push({ file: "package.json", line: 0, rule: "publishConfig", detail: "provenance" });
-  const allowedFiles = new Set(["index.ts", "src", "assets", "README.md", "LICENSE", "docs"]);
+  const allowedFiles = new Set(["index.ts", "src", "README.md", "LICENSE", "docs"]);
   for (const entry of manifest.files ?? []) {
     if (!allowedFiles.has(entry)) packaging.push({ file: "package.json", line: 0, rule: "files", detail: entry });
   }

@@ -4,7 +4,6 @@
  */
 
 import type { EngineId } from "../engines/types.ts";
-import type { WorkAnnouncement } from "../runtime/panel.ts";
 
 export interface NavigateOptions {
   timeoutMs?: number;
@@ -144,15 +143,22 @@ export interface CdpTarget {
 export interface CdpConnectionInfo {
   endpoint: CdpEndpoint;
   browser: BrowserInfo;
-  /** Result of `navigator.webdriver` on an owned page; must be false in attach mode. */
-  webdriver: boolean;
+  /**
+   * `navigator.webdriver` on a tab we opened: `false` in attach mode, and `null`
+   * while no tab has been opened yet (the window is on demand, S12.1).
+   */
+  webdriver: boolean | null;
 }
 
 /** Implemented by `src/session/`. (PLAN P3.) Tools never touch raw sockets. */
 export interface CdpConnector {
   connect(): Promise<CdpConnectionInfo>;
-  /** One owned work tab per engine, reused across calls. */
-  acquirePage(target: PageKey): Promise<CdpPage>;
+  /**
+   * One owned tab per engine, reused across calls. The tab is opened in the
+   * extension's own window and opens `url` right away: a tab is never parked on
+   * a blank page waiting for its navigation.
+   */
+  acquirePage(target: PageKey, options: AcquirePageOptions): Promise<CdpPage>;
   /** Closes only tabs/windows this extension opened. */
   releaseAll(): Promise<void>;
   isConnected(): boolean;
@@ -170,11 +176,9 @@ export interface CdpConnector {
    * instead of inheriting that half-dead one.
    */
   releasePage?(key: PageKey): Promise<void>;
-  /**
-   * P10-A/B: report a stage to the owned anchor and apply `window.follow`.
-   * Optional so offline fakes need nothing; a connector without it simply has no
-   * panel and no follow behaviour. Best effort by contract: it never throws a
-   * search failure for a cosmetic paint or a focus call.
-   */
-  announce?(update: WorkAnnouncement): Promise<void>;
+}
+
+/** What the tab this call opens should show; a reused tab keeps its page. */
+export interface AcquirePageOptions {
+  url: string;
 }

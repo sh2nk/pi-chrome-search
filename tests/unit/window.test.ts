@@ -1,23 +1,17 @@
 /**
- * The visible window (S12; PLAN P7).
+ * The owned window (S12.1, S12.2): the window opens on demand, every tab we open
+ * lands in it, and the newest tab stays in front until another one is created.
  *
- * Three policies decide what the owner sees: `window.focus` raises a tab, the
- * follow policy keeps the work or the anchor in front, and `window.idleMs` hands
- * the screen back after the last stage. All of it runs over the fake CDP client,
- * so the suite can assert exactly which owned tab was raised, when, and that a
- * wall — the one state a human has to act on — is never followed by a focus
- * steal or a navigation.
- *
- * `focus: "never"` dominates every automatic raise (S12.2), with one documented
- * exception the SPEC states separately: a wall surfaces the window so the human
- * can click it (S12.4, AGENTS rule 4) — asserted at the tool layer in
- * `wall.test.ts`, where the page is the real thing.
+ * There is no anchor, no panel and no hand-back any more, so what these tests
+ * assert is what the owner sees: one window, opened by the first tool call that
+ * needs a tab, with the page it asked for; a second tab joins that window; a tab
+ * or a window the user closed is recreated without an error and without touching
+ * a foreign tab; and `window.focus` decides only whether we raise the tab we open.
  */
 
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { panelFileUrl } from "../../src/runtime/panel.ts";
 import { createSessionHarness, type SessionHarness } from "../helpers/session-harness.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -34,277 +28,194 @@ async function harness(
   return created;
 }
 
-/** Let the microtask queue run without moving virtual time. */
-function tick(): Promise<void> {
-  return new Promise<void>((resolve) => setImmediate(resolve));
+const OPEN = { url: "https://www.google.com/search?q=rust+async" };
+
+/** Every tab the pool created, in order. */
+function created(client: SessionHarness["client"]): Array<{ url: string; newWindow: boolean }> {
+  return client.created.map(({ url, newWindow }) => ({ url, newWindow }));
 }
 
-test("S12.2 focus:never dominates every automatic raise", async () => {
-  const rig = await harness({
-    configure: (config) => {
-      config.window.focus = "never";
-      config.window.follow = "work";
-    },
-  });
+test("S12.1 nothing is opened before a tool asks for a tab", async () => {
+  const rig = await harness();
   await rig.session.connect();
-  await rig.session.acquirePage("google");
 
-  await rig.session.announce({ stage: "navigate", engine: "google" });
-  await rig.session.announce({ stage: "extract", engine: "google" });
-  await rig.session.announce({ stage: "done", engine: "google" });
-  rig.clock.advance(rig.config.window.idleMs * 2);
-  await tick();
-
-  assert.deepEqual(rig.raises(), [], "no stage and no idle hand-back may touch the window");
+  assert.deepEqual(created(rig.client), [], "connect() opens no tab and no window");
+  assert.equal(rig.session.info()?.windowId, null, "and no window is claimed yet");
+  assert.equal(rig.session.info()?.webdriver, null, "the webdriver probe waits for a real tab");
 });
 
-test("S12.2 focus:session raises a tab on first acquisition only", async () => {
+test("S12.1 the first tab opens the window with the page it was asked for", async () => {
   const rig = await harness({
     configure: (config) => {
       config.window.focus = "session";
     },
   });
   await rig.session.connect();
+  await rig.session.acquirePage("google", OPEN);
 
-  await rig.session.acquirePage("google");
-  const google = rig.targetFor("google");
-  assert.deepEqual(rig.raises(), [google], "the first use of the tab is raised once");
-
-  await rig.session.acquirePage("google");
-  assert.deepEqual(rig.raises(), [google], "the second use of the same tab is not raised again");
-
-  await rig.session.releasePage("google");
-  await rig.session.acquirePage("google");
-  const replacement = rig.targetFor("google");
-  assert.notEqual(replacement, google, "release closed the owned tab");
-  assert.deepEqual(rig.raises(), [google, replacement], "a fresh tab is a new first use");
-});
-
-test("S12.2 follow:work keeps the work tab in front and hands back after idleMs", async () => {
-  const rig = await harness({
-    autoAdvance: false,
-    configure: (config) => {
-      config.window.focus = "session";
-      config.window.follow = "work";
-      config.window.idleMs = 1500;
-    },
-  });
-  await rig.session.connect();
-  await rig.session.acquirePage("google");
-  const google = rig.targetFor("google");
-  const anchor = rig.anchorTarget();
-  assert.deepEqual(rig.raises(), [google]);
-
-  await rig.session.announce({ stage: "navigate", engine: "google" });
-  assert.deepEqual(rig.raises(), [google, google], "the working stage raises the work tab");
-
-  await rig.session.announce({ stage: "done", engine: "google" });
-  assert.deepEqual(rig.raises().at(-1), google, "done itself does not move the screen");
-
-  rig.clock.advance(1499);
-  await tick();
-  assert.deepEqual(rig.raises().at(-1), google, "the hand-back waits the full idle window");
-
-  rig.clock.advance(1);
-  await tick();
-  assert.deepEqual(rig.raises().at(-1), anchor, "then the anchor panel comes back");
-});
-
-test("S12.2 a new stage cancels a pending idle hand-back", async () => {
-  const rig = await harness({
-    autoAdvance: false,
-    configure: (config) => {
-      config.window.focus = "session";
-      config.window.follow = "work";
-      config.window.idleMs = 1000;
-    },
-  });
-  await rig.session.connect();
-  await rig.session.acquirePage("google");
-  const google = rig.targetFor("google");
-  const anchor = rig.anchorTarget();
-
-  await rig.session.announce({ stage: "done", engine: "google" });
-  await rig.session.announce({ stage: "navigate", engine: "google" });
-  rig.clock.advance(5000);
-  await tick();
-
-  assert.equal(rig.raises().includes(anchor), false, "the cancelled generation never raises the anchor");
-  assert.deepEqual(rig.raises().at(-1), google);
-});
-
-test("S12.2 follow:anchor hands the screen back on every announcement", async () => {
-  const rig = await harness({
-    configure: (config) => {
-      config.window.focus = "session";
-      config.window.follow = "anchor";
-    },
-  });
-  await rig.session.connect();
-  await rig.session.acquirePage("google");
-  const anchor = rig.anchorTarget();
-  const before = rig.raises().length;
-
-  await rig.session.announce({ stage: "navigate", engine: "google" });
-  await rig.session.announce({ stage: "settle", engine: "google" });
-
-  const after = rig.raises().slice(before);
-  assert.deepEqual(after, [anchor, anchor], "the anchor stays visible while the work happens");
-});
-
-test("S12.2 follow:never leaves the screen alone after the acquisition raise", async () => {
-  const rig = await harness({
-    autoAdvance: false,
-    configure: (config) => {
-      config.window.focus = "always";
-      config.window.follow = "never";
-    },
-  });
-  await rig.session.connect();
-  await rig.session.acquirePage("duckduckgo");
-  const duckduckgo = rig.targetFor("duckduckgo");
-  assert.deepEqual(rig.raises(), [duckduckgo]);
-
-  await rig.session.announce({ stage: "navigate", engine: "duckduckgo" });
-  await rig.session.announce({ stage: "done", engine: "duckduckgo" });
-  rig.clock.advance(10_000);
-  await tick();
-
-  assert.deepEqual(rig.raises(), [duckduckgo], "no stage raise, no idle hand-back");
-});
-
-test("S12.4/S12.2 an error stage — the wall case — never hands focus back", async () => {
-  const rig = await harness({
-    autoAdvance: false,
-    configure: (config) => {
-      config.window.focus = "never";
-      config.window.follow = "work";
-      config.window.idleMs = 500;
-    },
-  });
-  await rig.session.connect();
-  await rig.session.acquirePage("yandex");
-
-  await rig.session.announce({
-    stage: "error",
-    engine: "yandex",
-    error: { code: "E_WALL", hint: "solve the captcha in the visible window, then retry" },
-  });
-  rig.clock.advance(10_000);
-  await tick();
-
-  assert.deepEqual(rig.raises(), [], "the human is solving a captcha; stealing focus would fight them");
-  assert.equal(rig.client.commands.filter((command) => command.method === "Page.navigate").length, 0);
-});
-
-test("S12.2 shutdown cancels a pending idle hand-back", async () => {
-  const rig = await harness({
-    autoAdvance: false,
-    configure: (config) => {
-      config.window.focus = "session";
-      config.window.follow = "work";
-      config.window.idleMs = 1000;
-    },
-  });
-  await rig.session.connect();
-  await rig.session.acquirePage("google");
-
-  await rig.session.announce({ stage: "done", engine: "google" });
-  const before = rig.raises().length;
-  await rig.session.releaseAll();
-  rig.clock.advance(10_000);
-  await tick();
-
-  assert.equal(rig.raises().length, before, "a released session does not raise anything");
-});
-
-test("S12.1 the anchor hosts the shipped panel and is painted by one Runtime.evaluate", async () => {
-  const rig = await harness({
-    configure: (config) => {
-      config.window.panel = true;
-    },
-  });
-  await rig.session.connect();
-
-  const anchor = rig.session.info()?.ownedTargets.find((target) => target.key === null);
-  assert.ok(anchor !== undefined);
-  assert.equal(anchor.url, panelFileUrl(), "the anchor is the local asset, never a network page");
-
-  await rig.session.announce({
-    stage: "pace",
-    engine: "google",
-    query: "rust <async>?",
-    pace: rig.config.pacing.google,
-    counters: [{ engine: "google", today: 2 }],
-  });
-
-  const paints = rig.evaluations().filter((expression) => expression.includes("__wcsPanel"));
-  assert.equal(paints.length, 1, "the first stage paints immediately and only once");
-  const paint = paints[0] ?? "";
-  assert.match(paint, /"query":"rust \\u003casync>\?"/, "a hostile query cannot terminate the expression");
-  assert.match(paint, /"stage":"pace"/);
-  assert.match(paint, /"counters":\[/);
-  assert.equal(rig.evaluations().some((expression) => expression.includes("addScriptToEvaluateOnNewDocument")), false);
-});
-
-test("S12.1 window.panel:false keeps the historical about:blank anchor", async () => {
-  const rig = await harness({
-    configure: (config) => {
-      config.window.panel = false;
-    },
-  });
-  await rig.session.connect();
-
-  const anchor = rig.session.info()?.ownedTargets.find((target) => target.key === null);
-  assert.equal(anchor?.url, "about:blank");
-  await rig.session.announce({ stage: "navigate", engine: "google", query: "q" });
+  assert.deepEqual(created(rig.client), [{ url: OPEN.url, newWindow: true }], "one window, one request");
   assert.equal(
-    rig.evaluations().filter((expression) => expression.includes("__wcsPanel")).length,
+    rig.session.info()?.windowId,
+    rig.client.created[0]?.windowId,
+    "the session claims the window its first tab opened",
+  );
+  assert.equal(rig.session.info()?.webdriver, false, "the first tab answers the webdriver probe");
+  assert.deepEqual(rig.raises(), [rig.targetFor("google")], "the tab we open is raised once");
+  assert.equal(
+    rig.client.commands.filter((command) => command.method === "Page.navigate").length,
     0,
-    "no panel, no paint",
+    "the opening request is the page's own; the engine is not asked twice",
   );
 });
 
-test("S12.5 a dead panel never fails a stage change", async () => {
-  const rig = await harness({
-    evaluate: (expression) => {
-      if (expression.includes("navigator.webdriver")) return false;
-      if (expression.includes("__wcsPanel")) throw new Error("the anchor tab is gone");
-      return null;
-    },
-    configure: (config) => {
-      config.window.panel = true;
-    },
-  });
+test("S12.1 a later tab lands in the owned window instead of a second one", async () => {
+  const rig = await harness();
   await rig.session.connect();
+  await rig.session.acquirePage("google", OPEN);
+  await rig.session.acquirePage("duckduckgo", { url: "https://duckduckgo.com/?q=rust" });
 
-  await rig.session.announce({ stage: "navigate", engine: "google", query: "first" });
-  await rig.session.announce({ stage: "extract", engine: "google" });
-
-  const warnings = rig.logs.filter((row) => row.event === "panel_paint_failed");
-  assert.equal(warnings.length, 1, "a broken panel is reported once, not once per stage");
-  assert.equal(rig.session.state(), "ready", "the session is untouched by the failed paint");
+  const calls = created(rig.client);
+  assert.deepEqual(calls, [
+    { url: OPEN.url, newWindow: true },
+    { url: "https://duckduckgo.com/?q=rust", newWindow: false },
+  ], "the second tab is a tab in the window we already own");
+  assert.equal(
+    rig.session.info()?.windowId,
+    rig.client.created[0]?.windowId,
+    "one window serves both engines",
+  );
+  assert.equal(rig.session.info()?.ownedTargets.length, 2);
 });
 
-test("S12.2 follow:work raises the read slot tab that a stage names", async () => {
+test("S12.1 a tab that landed in a foreign window is replaced by a dedicated one", async () => {
+  const rig = await harness();
+  await rig.session.connect();
+  await rig.session.acquirePage("google", OPEN);
+  // The user clicked their own window: a plain tab would land in it.
+  rig.client.focusWindow(7);
+  await rig.session.acquirePage("duckduckgo", { url: "https://duckduckgo.com/?q=rust" });
+
+  const calls = created(rig.client);
+  assert.equal(calls.length, 3, "the misplaced tab is closed and a dedicated window is opened");
+  assert.deepEqual(
+    calls.map((call) => call.newWindow),
+    [true, false, true],
+    "window, misplaced tab, dedicated window",
+  );
+  const misplaced = rig.client.created[1]?.id;
+  assert.ok(misplaced !== undefined);
+  assert.deepEqual(rig.client.closed, [misplaced], "only the tab we created is closed");
+  assert.equal(rig.client.closed.includes("user-tab"), false);
+  assert.equal(rig.session.info()?.windowDegraded, true, "the report says placement degraded");
+});
+
+test("S12.1 a window the user closed is replaced on demand, without an error", async () => {
+  const rig = await harness();
+  await rig.session.connect();
+  const first = await rig.session.acquirePage("google", OPEN);
+  assert.equal(first.url(), OPEN.url);
+
+  // The owner closes the window: every owned tab disappears with it.
+  rig.client.userCloseTarget(rig.targetFor("google"));
+
+  const next = await rig.session.acquirePage("google", OPEN);
+  assert.notEqual(next, first, "a fresh tab is opened");
+  const calls = created(rig.client);
+  assert.deepEqual(calls, [
+    { url: OPEN.url, newWindow: true },
+    { url: OPEN.url, newWindow: true },
+  ], "the replacement is a new window, not a tab in someone else's");
+  assert.equal(rig.session.state(), "ready");
+  assert.ok(
+    rig.logs.some((row) => row.event === "tab_lost"),
+    "the lost window is reported, not swallowed",
+  );
+});
+
+test("S12.2 a foreign tab is never closed and never raised", async () => {
   const rig = await harness({
-    autoAdvance: false,
     configure: (config) => {
-      config.window.focus = "session";
-      config.window.follow = "work";
-      config.window.idleMs = 1000;
+      config.window.focus = "always";
+    },
+  });
+  rig.client.addForeignTarget("user-tab", "https://example.org/");
+  await rig.session.connect();
+  await rig.session.acquirePage("google", OPEN);
+  const first = rig.session.info()?.ownedTargets[0]?.targetId;
+  await rig.session.releasePage("google");
+  await rig.session.acquirePage("google", OPEN);
+
+  assert.deepEqual(rig.client.closed, [first], "only our own tab was closed");
+  assert.equal(rig.client.closed.includes("user-tab"), false);
+  assert.ok(
+    rig.raises().every((target) => target !== "user-tab"),
+    "a raise never touches the user's tab",
+  );
+});
+
+test("S12.2 focus:never leaves the screen alone", async () => {
+  const rig = await harness({
+    configure: (config) => {
+      config.window.focus = "never";
     },
   });
   await rig.session.connect();
-  await rig.session.acquirePage("read");
-  const read = rig.targetFor("read");
-  const anchor = rig.anchorTarget();
+  await rig.session.acquirePage("google", OPEN);
+  await rig.session.acquirePage("yandex", { url: "https://yandex.ru/search/?text=rust" });
 
-  await rig.session.announce({ stage: "read", page: "read" });
-  assert.deepEqual(rig.raises().at(-1), read, "a read raises its own slot tab, not 'no tab'");
+  assert.deepEqual(rig.raises(), [], "no automatic raise");
+  await rig.session.focus();
+  assert.deepEqual(rig.raises(), [rig.targetFor("yandex")], "/web-focus raises the newest tab");
+});
 
-  await rig.session.announce({ stage: "done", page: "read" });
-  rig.clock.advance(1000);
-  await tick();
-  assert.deepEqual(rig.raises().at(-1), anchor, "and the anchor comes back after the idle window");
+test("S12.2 focus:session raises each tab once, focus:always every time", async () => {
+  const session = await harness({
+    configure: (config) => {
+      config.window.focus = "session";
+    },
+  });
+  await session.session.connect();
+  await session.session.acquirePage("google", OPEN);
+  const google = session.targetFor("google");
+  assert.deepEqual(session.raises(), [google]);
+  await session.session.acquirePage("google", OPEN);
+  assert.deepEqual(session.raises(), [google], "the same tab is not raised twice");
+
+  const always = await harness({
+    configure: (config) => {
+      config.window.focus = "always";
+    },
+  });
+  await always.session.connect();
+  await always.session.acquirePage("google", OPEN);
+  await always.session.acquirePage("google", OPEN);
+  assert.deepEqual(always.raises(), [always.targetFor("google"), always.targetFor("google")]);
+});
+
+test("S12.5 the read slot opens its page and releases its tab", async () => {
+  const rig = await harness();
+  await rig.session.connect();
+  await rig.session.acquirePage("read#1", { url: "https://example.org/article" });
+
+  assert.deepEqual(created(rig.client), [{ url: "https://example.org/article", newWindow: true }]);
+  const slot = rig.session.info()?.ownedTargets[0]?.targetId;
+  await rig.session.releasePage("read#1");
+  assert.deepEqual(rig.client.closed, [slot], "the slot's tab is closed, not parked");
+  assert.equal(rig.session.info()?.ownedTargets.length, 0);
+});
+
+test("S12.1 no tab is ever parked on about:blank", async () => {
+  const rig = await harness();
+  await rig.session.connect();
+  await rig.session.acquirePage("google", OPEN);
+  await rig.session.acquirePage("duckduckgo", { url: "https://duckduckgo.com/?q=rust" });
+  await rig.session.acquirePage("read#1", { url: "https://example.org/a" });
+
+  const blank = created(rig.client).filter((call) => call.url === "about:blank");
+  assert.deepEqual(blank, [], "every tab is created with a real page");
+  assert.equal(
+    rig.evaluations().some((expression) => expression.includes("__wcsPanel")),
+    false,
+    "and nothing paints a home screen",
+  );
 });

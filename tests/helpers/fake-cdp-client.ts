@@ -13,7 +13,15 @@ import type { BrowserInfo } from "../../src/cdp/types.ts";
 export interface FakeClientOptions {
   targets?: Array<{ id: string; url?: string; type?: string }>;
   browser?: BrowserInfo;
+  /** The window a plain `createTarget` lands in: Chrome's *active* window. */
   windowId?: number;
+}
+
+export interface FakeCreatedTarget {
+  id: string;
+  url: string;
+  newWindow: boolean;
+  windowId: number;
 }
 
 interface FakeTarget {
@@ -44,7 +52,7 @@ function disconnected(method: string): Error {
 
 export class FakeCdpClient implements CdpClient {
   readonly commands: FakeCommand[] = [];
-  readonly created: string[] = [];
+  readonly created: FakeCreatedTarget[] = [];
   readonly closed: string[] = [];
   readonly attached: string[] = [];
 
@@ -55,7 +63,11 @@ export class FakeCdpClient implements CdpClient {
   #nextTarget = 1;
   #nextSession = 1;
   #browser: BrowserInfo;
-  #windowId: number;
+  /** Where `createTarget` puts a tab: the window the user is looking at. */
+  #activeWindow: number;
+  #nextWindow: number;
+  /** target id -> window id. */
+  readonly #windows = new Map<string, number>();
   #failNext: { method: string; error: Error } | undefined;
   #evaluate: (expression: string) => unknown = () => false;
 
@@ -68,7 +80,8 @@ export class FakeCdpClient implements CdpClient {
       });
     }
     this.#browser = options.browser ?? DEFAULT_BROWSER;
-    this.#windowId = options.windowId ?? 1;
+    this.#activeWindow = options.windowId ?? 1;
+    this.#nextWindow = this.#activeWindow + 1;
   }
 
   // --- CdpClient -----------------------------------------------------------
@@ -108,10 +121,15 @@ export class FakeCdpClient implements CdpClient {
     opts: { newWindow?: boolean; background?: boolean } = {},
   ): Promise<string> {
     this.#assertConnected("Target.createTarget");
-    void opts;
     const id = `target-${this.#nextTarget++}`;
+    // A dedicated tab opens a new window; a plain one joins the active window,
+    // which is the user's window unless the extension owns the focus (S12.1).
+    // A window we open takes the focus, exactly as Chrome does, so the next
+    // plain tab lands in it.
+    const windowId = opts.newWindow === true ? (this.#activeWindow = this.#nextWindow++) : this.#activeWindow;
     this.#targets.set(id, { id, url, type: "page" });
-    this.created.push(id);
+    this.#windows.set(id, windowId);
+    this.created.push({ id, url, newWindow: opts.newWindow === true, windowId });
     return id;
   }
 
@@ -119,6 +137,7 @@ export class FakeCdpClient implements CdpClient {
     this.#assertConnected("Target.closeTarget");
     if (!this.#targets.has(targetId)) return;
     this.#targets.delete(targetId);
+    this.#windows.delete(targetId);
     this.closed.push(targetId);
     const sessionId = this.#sessions.get(targetId);
     this.#sessions.delete(targetId);
@@ -138,7 +157,7 @@ export class FakeCdpClient implements CdpClient {
       case "Browser.getVersion":
         return this.#browser as T;
       case "Browser.getWindowForTarget":
-        return { windowId: this.#windowId } as T;
+        return { windowId: this.#windows.get(String(params.targetId)) ?? null } as T;
       case "Target.getTargets":
         return { targetInfos: [...this.#targets.values()].map((target) => ({ ...target, title: "" })) } as T;
       case "Target.getTargetInfo": {
@@ -194,12 +213,19 @@ export class FakeCdpClient implements CdpClient {
   userCloseTarget(targetId: string): void {
     const sessionId = this.#sessions.get(targetId);
     this.#targets.delete(targetId);
+    this.#windows.delete(targetId);
     this.#sessions.delete(targetId);
     this.#emit("Target.detachedFromTarget", { targetId, sessionId }, sessionId);
   }
 
   addForeignTarget(id: string, url = "https://user.example/"): void {
     this.#targets.set(id, { id, url, type: "page" });
+    this.#windows.set(id, this.#activeWindow);
+  }
+
+  /** The user clicked another window: a plain tab now lands there. */
+  focusWindow(windowId: number): void {
+    this.#activeWindow = windowId;
   }
 
   hasTarget(targetId: string): boolean {

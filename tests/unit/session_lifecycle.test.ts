@@ -44,12 +44,13 @@ afterEach(async () => {
   while (cleanup.length > 0) await cleanup.pop()?.();
 });
 
+/** The page every slot opens with; a tab is never parked on a blank page. */
+const OPEN_URL = "https://www.google.com/search?q=rust";
+
 function baseConfig(overrides: Partial<Config["cdp"]> = {}): Config {
   const config: Config = structuredClone(DEFAULT_CONFIG);
   config.cdp = { ...config.cdp, attachWaitMs: 0, connectTimeoutMs: 2000, ...overrides };
-  config.window.panel = false;
   config.window.focus = "never";
-  config.window.follow = "never";
   return config;
 }
 
@@ -164,7 +165,7 @@ test("a socket drop mid-call is E_CDP_DISCONNECTED and the session stops claimin
   const { session } = harness({ lockPath, connectClient: async () => client });
 
   await session.connect();
-  const page = await session.acquirePage("google");
+  const page = await session.acquirePage("google", { url: OPEN_URL });
   client.failNext(
     "Runtime.evaluate",
     fail("E_CDP_DISCONNECTED", "extract", { message: "socket dropped mid-call" }),
@@ -246,17 +247,17 @@ test("a tab the user closed is forgotten and recreated, never reused", async () 
   const { session } = harness({ lockPath, connectClient: async () => client });
 
   await session.connect();
-  const page = await session.acquirePage("google");
+  const page = await session.acquirePage("google", { url: OPEN_URL });
   const first = session.info()?.ownedTargets.find((target) => target.key === "google")?.targetId;
   assert.ok(first !== undefined);
 
   client.userCloseTarget(first);
   assert.equal(errorCode(await rejection(page.evaluate("document.title"))), "E_TARGET_LOST");
-  await session.acquirePage("google");
+  await session.acquirePage("google", { url: OPEN_URL });
   const second = session.info()?.ownedTargets.find((target) => target.key === "google")?.targetId;
   assert.ok(second !== undefined);
   assert.notEqual(second, first);
-  assert.equal(client.created.length, 3, "anchor + first google tab + the replacement");
+  assert.equal(client.created.length, 2, "the first google tab and its replacement; no anchor");
 
   await session.shutdown();
 });
@@ -267,7 +268,7 @@ test("S5.6 a PDF read releases its slot for the next read", async () => {
   const { session } = harness({ lockPath, connectClient: async () => client });
 
   await session.connect();
-  await session.acquirePage("read#1");
+  await session.acquirePage("read#1", { url: OPEN_URL });
   const first = session.info()?.ownedTargets.find((target) => target.key === "read#1")?.targetId;
   assert.ok(first !== undefined);
 
@@ -275,7 +276,7 @@ test("S5.6 a PDF read releases its slot for the next read", async () => {
   assert.equal(client.hasTarget(first), false);
   assert.equal(session.info()?.ownedTargets.some((target) => target.key === "read#1"), false);
 
-  await session.acquirePage("read#1");
+  await session.acquirePage("read#1", { url: OPEN_URL });
   const second = session.info()?.ownedTargets.find((target) => target.key === "read#1")?.targetId;
   assert.ok(second !== undefined);
   assert.notEqual(second, first);
@@ -288,9 +289,9 @@ test("S12.3 shutdown closes owned tabs and never a foreign tab", async () => {
   const { session } = harness({ lockPath, connectClient: async () => client });
 
   await session.connect();
-  await session.acquirePage("duckduckgo");
+  await session.acquirePage("duckduckgo", { url: OPEN_URL });
   const owned = session.ownedTargets();
-  assert.equal(owned.length, 2, "one anchor and one engine tab");
+  assert.equal(owned.length, 1, "one engine tab; the window is on demand");
 
   await session.shutdown();
   assert.equal(client.hasTarget("foreign-tab"), true);

@@ -145,6 +145,12 @@ export function createCdpPage(
   // Seed from the target so a page created right after `createTarget`/`attach`
   // reports the URL Chrome knows instead of an empty string.
   let lastUrl = opts.initialUrl ?? client.targetUrlFor(targetId) ?? "";
+  /**
+   * The URL this tab was opened with, until a navigation claims it. A caller that
+   * opens a tab with its first page and then navigates to that same page must
+   * not ask the site twice (S12.1): the opening request is already in flight.
+   */
+  let openingUrl: string | undefined = lastUrl;
   let enabledSessionId: string | undefined;
   let knownSessionId: string | undefined;
   let lost: WebSearchError | undefined;
@@ -396,6 +402,7 @@ export function createCdpPage(
           if (settled || committed) return;
           committed = true;
           lastUrl = committedUrl;
+          if (openingUrl === committedUrl) openingUrl = undefined;
           if (fallbackTimer !== undefined) {
             clearTimeout(fallbackTimer);
             fallbackTimer = undefined;
@@ -483,6 +490,15 @@ export function createCdpPage(
           const main = mainFrameOf(tree);
           preLoaderId = main.loaderId;
           frameFilter = main.frameId;
+
+          if (openingUrl === url) {
+            // Chrome is loading this exact document for the tab already.
+            openingUrl = undefined;
+            fallbackTimer = setTimeout(() => void checkUrlFallback(), NAVIGATE_URL_FALLBACK_MS);
+            fallbackTimer.unref();
+            void pollReadyState();
+            return;
+          }
 
           const response = await client.send<NavigateResponse>("Page.navigate", { url }, sessionId);
           if (settled) return;

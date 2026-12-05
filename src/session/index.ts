@@ -30,5 +30,5 @@ export type {
   FetchJson,
   ReadTextFile,
 } from "./discover.ts";
-export { ANCHOR_BLANK_PAGE, TabPool } from "./tabs.ts";
+export { TabPool } from "./tabs.ts";
 export type { OwnedTab, OwnedTabInfo, TabPoolOptions } from "./tabs.ts";

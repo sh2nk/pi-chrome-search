@@ -9,7 +9,6 @@
  */
 
 export type FocusPolicy = "session" | "always" | "never";
-export type FollowPolicy = "work" | "anchor" | "never";
 export type HumanizeMode = "auto" | "always" | "typing";
 
 export interface CdpConfig {
@@ -24,12 +23,6 @@ export interface WindowConfig {
   focus: FocusPolicy;
   /** Best-effort raise while the Allow prompt is waiting; `never` keeps the session passive. */
   raiseOnPrompt: "auto" | "never";
-  /** Host the local anchor panel instead of `about:blank`. */
-  panel: boolean;
-  /** Which tab is raised during and after a stage. */
-  follow: FollowPolicy;
-  /** ms after the last stage before the anchor is raised again. */
-  idleMs: number;
 }
 
 export interface GoogleConfig {
@@ -156,7 +149,7 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = {
   cdp: { ports: [9222], ws: null, connectTimeoutMs: 5000, attachWaitMs: 60000 },
-  window: { focus: "session", raiseOnPrompt: "auto", panel: true, follow: "work", idleMs: 1500 },
+  window: { focus: "session", raiseOnPrompt: "auto" },
   humanize: "auto",
   engines: {
     google: { enabled: true, lang: "auto", gl: "auto" },

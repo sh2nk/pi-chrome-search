@@ -37,14 +37,11 @@
     "config": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "focus", "humanize", "panel", "follow", "idleMs", "debug"],
+      "required": ["path", "focus", "humanize", "debug"],
       "properties": {
         "path": { "type": "string", "minLength": 1 },
         "focus": { "enum": ["session", "always", "never"] },
         "humanize": { "enum": ["auto", "always", "typing"] },
-        "panel": { "type": "boolean" },
-        "follow": { "enum": ["work", "anchor", "never"] },
-        "idleMs": { "type": "integer", "minimum": 0 },
         "debug": { "type": "boolean" }
       }
     },

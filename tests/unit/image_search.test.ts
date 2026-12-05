@@ -41,7 +41,6 @@ import type { EngineId } from "../../src/engines/types.ts";
 import { domainOf } from "../../src/extract/urls.ts";
 import { createCache } from "../../src/runtime/cache.ts";
 import { WebSearchError, isWebSearchError } from "../../src/runtime/error-codes.ts";
-import type { WorkAnnouncement } from "../../src/runtime/panel.ts";
 import type { ArtifactInput, Artifacts, Limiter, LimiterStats, Logger } from "../../src/runtime/types.ts";
 import type { ToolDeps } from "../../src/tools/types.ts";
 import {
@@ -142,6 +141,8 @@ interface Harness {
   page: FakePage;
   limiterCalls: EngineId[];
   pageRequests: string[];
+  /** The URL each acquired slot was opened with (S12.1: never a blank tab). */
+  acquiredUrls: string[];
   saved: ArtifactInput[];
 }
 
@@ -180,12 +181,14 @@ function makeHarness(options: HarnessOptions): Harness {
 
   const log: Logger = { async write() {}, path: () => "/dev/null" };
   const pageRequests: string[] = [];
+  const acquiredUrls: string[] = [];
   const cdp: CdpConnector = {
     async connect() {
       throw new Error("connect() is not used by image_search unit tests");
     },
-    async acquirePage(engine) {
+    async acquirePage(engine, options) {
       pageRequests.push(engine);
+      acquiredUrls.push(options.url);
       return page;
     },
     async releaseAll() {},
@@ -207,7 +210,7 @@ function makeHarness(options: HarnessOptions): Harness {
     clock,
   };
 
-  return { deps, page, limiterCalls, pageRequests, saved };
+  return { deps, page, limiterCalls, pageRequests, acquiredUrls, saved };
 }
 
 /** Thumbnail hostnames in the fixtures resolve to a public address offline. */
@@ -726,55 +729,24 @@ test("captcha wall renders E_WALL, surfaces the window and saves one artifact", 
   assert.equal(harness.saved[0]?.code, "E_WALL");
 });
 
-test("S12.5 an image search is announced as navigate → done (and a wall as error)", async () => {
+test("S12.1 an image search opens its tab on the SERP it asked for", async () => {
   const google = fixturePage("images-google", "google", GOOGLE_URL);
   const success = makeHarness({ page: google.page });
-  const successUpdates: WorkAnnouncement[] = [];
-  success.deps.cdp.announce = async (update) => {
-    successUpdates.push(update);
-  };
 
   expectSuccess(await run(success, { q: "red panda", engine: "google" }));
-  assert.deepEqual(
-    successUpdates.map((update) => update.stage),
-    ["navigate", "done"],
-    "the anchor shows the image query while the tab works",
-  );
-  assert.equal(successUpdates[0]?.query, "red panda");
-  assert.equal(successUpdates[0]?.engine, "google");
+
+  const opened = success.acquiredUrls.at(-1);
+  assert.ok(opened !== undefined);
+  assert.match(opened, /search\?q=red\+panda&tbm=isch/, "the tab opens the image SERP, not a blank page");
 
   const doc = fixtureDocument(
     '<div class="SmartCaptcha"></div><div>Подтвердите, что запросы отправляли вы</div>',
     CAPTCHA_URL,
   );
   const walled = makeHarness({ page: pageFor(doc, CAPTCHA_URL) });
-  const wallUpdates: WorkAnnouncement[] = [];
-  walled.deps.cdp.announce = async (update) => {
-    wallUpdates.push(update);
-  };
-
   const failure = expectFailure(await run(walled, { q: "red panda", engine: "yandex" }));
   assert.equal(failure.details.code, "E_WALL");
-  assert.deepEqual(
-    wallUpdates.map((update) => update.stage),
-    ["navigate", "error"],
-    "a wall is never reported as done, so the window keeps the page",
-  );
-  assert.equal(wallUpdates[1]?.error?.code, "E_WALL");
-
-  const brokenDoc = fixtureDocument('<div class="Misspell">skeleton</div>', YANDEX_URL);
-  const broken = makeHarness({ page: pageFor(brokenDoc, YANDEX_URL, null) });
-  const brokenUpdates: WorkAnnouncement[] = [];
-  broken.deps.cdp.announce = async (update) => {
-    brokenUpdates.push(update);
-  };
-
-  expectFailure(await run(broken, { q: "broken", engine: "yandex" }));
-  assert.deepEqual(
-    brokenUpdates.map((update) => update.stage),
-    ["navigate", "error", "done"],
-    "a non-wall failure hands the screen back to the anchor",
-  );
+  assert.equal(walled.page.callCount("bringToFront"), 1, "and the wall keeps the page in front");
 });
 
 test("a malformed extraction payload renders E_PARSE with an artifact", async () => {

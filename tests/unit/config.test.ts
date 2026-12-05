@@ -186,28 +186,25 @@ test("config path honours PI_CODING_AGENT_DIR", () => {
 });
 
 // ---------------------------------------------------------------------------
-// P10 config (additive: panel, follow, idleMs, humanize "typing")
+// Window and humanisation config (S12.1: one window, opened on demand)
 // ---------------------------------------------------------------------------
 
-test("P10 defaults: the panel is on, focus follows the work, hand-back is 1.5 s", () => {
-  assert.equal(DEFAULT_CONFIG.window.panel, true);
-  assert.equal(DEFAULT_CONFIG.window.follow, "work");
-  assert.equal(DEFAULT_CONFIG.window.idleMs, 1500);
+test("defaults: the window raises on creation and typing is off until asked", () => {
+  assert.equal(DEFAULT_CONFIG.window.focus, "session");
+  assert.equal(DEFAULT_CONFIG.window.raiseOnPrompt, "auto");
   assert.equal(DEFAULT_CONFIG.humanize, "auto", "auto stays the compatibility default");
+  assert.equal("panel" in DEFAULT_CONFIG.window, false, "the panel is gone, not off");
 });
 
-test('P10: humanize "typing" and every follow policy are valid', () => {
+test('humanize "typing" is the one opt-in value', () => {
   assert.equal(parseConfig({ humanize: "typing" }).humanize, "typing");
-  for (const follow of ["work", "anchor", "never"] as const) {
-    assert.equal(parseConfig({ window: { follow } }).window.follow, follow);
+  for (const focus of ["session", "always", "never"] as const) {
+    assert.equal(parseConfig({ window: { focus } }).window.focus, focus);
   }
-  assert.equal(parseConfig({ window: { panel: false } }).window.panel, false);
-  assert.equal(parseConfig({ window: { idleMs: 0 } }).window.idleMs, 0);
+  assert.equal(parseConfig({ window: { raiseOnPrompt: "never" } }).window.raiseOnPrompt, "never");
 });
 
-test("P10: a bad follow policy or idleMs names the exact config key", () => {
-  expectConfigError(() => parseConfig({ window: { follow: "sometimes" } }), "config.window.follow");
-  expectConfigError(() => parseConfig({ window: { idleMs: -1 } }), "config.window.idleMs");
-  expectConfigError(() => parseConfig({ window: { idleMs: 60_001 } }), "config.window.idleMs");
+test("a bad focus policy names the exact config key", () => {
+  expectConfigError(() => parseConfig({ window: { focus: "sometimes" } }), "config.window.focus");
   expectConfigError(() => parseConfig({ humanize: "keyboard" }), "config.humanize");
 });

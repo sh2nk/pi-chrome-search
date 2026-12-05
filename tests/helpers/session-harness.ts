@@ -71,9 +71,7 @@ export async function createSessionHarness(options: SessionHarnessOptions = {}):
 
   const config: Config = structuredClone(DEFAULT_CONFIG);
   config.cdp = { ...config.cdp, attachWaitMs: 0, connectTimeoutMs: 1_000 };
-  config.window.panel = false;
   config.window.focus = "never";
-  config.window.follow = "never";
   options.configure?.(config);
 
   const dir = await mkdtemp(join(tmpdir(), "pi-chrome-window-"));

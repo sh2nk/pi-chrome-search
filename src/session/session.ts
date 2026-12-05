@@ -8,7 +8,7 @@
  *
  * The session owns three resources and releases them in this order:
  *
- *  1. owned tabs (anchor last, because the last tab closes its window),
+ *  1. the owned tabs (closing the last one closes their window),
  *  2. the CDP client,
  *  3. the cross-process lock.
  *
@@ -21,24 +21,15 @@
 import { randomUUID } from "node:crypto";
 
 import type { Config, FocusPolicy } from "../config/index.ts";
-import type { EngineId } from "../engines/types.ts";
 import { WebSearchError, isWebSearchError } from "../runtime/error-codes.ts";
 import { fail, toFailure } from "../runtime/errors.ts";
-import {
-  PanelChannel,
-  applyAnnouncement,
-  initialPanelState,
-  panelFileUrl,
-  renderPanelExpression,
-  type PanelState,
-  type WorkAnnouncement,
-} from "../runtime/panel.ts";
 import { browserBrandFor, cdpAllowHint, inspectUrl } from "../runtime/host.ts";
 import type { BrowserBrand } from "../runtime/host.ts";
 import type { Clock, Logger } from "../runtime/types.ts";
 import { captureBytes } from "../cdp/bytes.ts";
 import { CdpClient as ProductionCdpClient } from "../cdp/client.ts";
 import type {
+  AcquirePageOptions,
   BrowserInfo,
   CdpClient,
   CdpConnectionInfo,
@@ -50,7 +41,7 @@ import type {
   PageKey,
 } from "../cdp/types.ts";
 import { SessionLock, defaultLockPath } from "./lock.ts";
-import { ANCHOR_BLANK_PAGE, TabPool } from "./tabs.ts";
+import { TabPool } from "./tabs.ts";
 
 export type SessionState = "idle" | "connecting" | "ready" | "closed";
 
@@ -72,9 +63,10 @@ export interface SessionInfo {
   state: SessionState;
   endpoint: CdpEndpoint;
   browser: BrowserInfo;
-  webdriver: boolean;
+  /** `navigator.webdriver` of the browser; `null` until the first tab is opened. */
+  webdriver: boolean | null;
   windowId: number | null;
-  ownedTargets: Array<{ targetId: string; key: PageKey | null; url: string }>;
+  ownedTargets: Array<{ targetId: string; key: PageKey; url: string }>;
   focusedOnce: PageKey[];
   windowDegraded: boolean;
   locked: boolean;
@@ -110,7 +102,7 @@ export interface SessionOptions {
 export interface Session extends CdpConnector {
   /** Idempotent while the socket is alive; a dead socket starts one fresh attach. */
   connect(): Promise<CdpConnectionInfo>;
-  acquirePage(key: PageKey): Promise<CdpPage>;
+  acquirePage(key: PageKey, options: AcquirePageOptions): Promise<CdpPage>;
   releasePage(key: PageKey): Promise<void>;
   /** Close owned tabs and the lock but keep the object reusable. */
   releaseAll(): Promise<void>;
@@ -121,16 +113,13 @@ export interface Session extends CdpConnector {
   ownedTargets(): string[];
   lockPath(): string;
   focus(): Promise<void>;
-  anchorPage(): CdpPage | null;
   pageFor(key: PageKey): CdpPage | null;
   fetchBytes(url: string, o?: FetchBytesOptions): Promise<FetchedBytes>;
-  announce(update: WorkAnnouncement): Promise<void>;
 }
 
 interface ConnectedState {
   endpoint: CdpEndpoint;
   browser: BrowserInfo;
-  webdriver: boolean;
 }
 
 function describeError(error: unknown): string {
@@ -160,12 +149,8 @@ export class BrowserSession implements Session {
   #cdp: ConnectedState | undefined;
   #connectPromise: Promise<CdpConnectionInfo> | undefined;
   readonly #focusedOnce = new Set<PageKey>();
-
-  /** Panel writes, throttled; undefined when `window.panel` is false. */
-  readonly #panel: PanelChannel | undefined;
-  #panelState: PanelState | undefined;
-  #panelWarned = false;
-  #idleGeneration = 0;
+  /** `navigator.webdriver` on the first tab we opened; `null` until probed. */
+  #webdriver: boolean | null = null;
 
   constructor(options: SessionOptions) {
     this.#config = options.config;
@@ -185,12 +170,6 @@ export class BrowserSession implements Session {
       ...(options.alive === undefined ? {} : { alive: options.alive }),
       warn: (event, detail) => this.#warn(event, detail),
     });
-    this.#panel = this.#config.window.panel
-      ? new PanelChannel({
-          clock: this.#clock,
-          sink: { write: (state) => this.#paintPanel(state) },
-        })
-      : undefined;
   }
 
   state(): SessionState {
@@ -240,27 +219,10 @@ export class BrowserSession implements Session {
 
       const browser = await client.version();
       // Tabs we created survived the socket: close them through the new session
-      // so they do not leak. The anchor goes last because its window would close.
+      // so they do not leak. No tab is opened here — the window is on demand.
       await this.#tabs.closeTargets(orphans);
-      const anchor = await this.#tabs.ensureAnchor(this.#anchorUrl());
-      const webdriver = await anchor.page.evaluate<unknown>("navigator.webdriver");
-      if (webdriver === true) {
-        const brand = browserBrandFor(endpoint.profileDir);
-        throw fail("E_CDP_UNAVAILABLE", "connect", {
-          message: "navigator.webdriver is true on the CDP-attached anchor tab",
-          hint:
-            "this browser was started by an automation tool; close it and attach to your normal " +
-            `profile via ${inspectUrl(brand)} → Allow — the extension never starts a browser itself`,
-        });
-      }
 
-      if (this.#config.window.panel && anchor.page.url() !== ANCHOR_BLANK_PAGE) {
-        // Seed the merge state only; the asset renders its own empty shell until
-        // the first stage announcement, which then paints immediately.
-        this.#panelState = initialPanelState({ sessionId: this.#sessionId, now: this.#clock.now() });
-      }
-
-      this.#cdp = { endpoint, browser, webdriver: false };
+      this.#cdp = { endpoint, browser };
       this.#state = "ready";
       return this.#connection();
     } catch (error) {
@@ -346,7 +308,7 @@ export class BrowserSession implements Session {
     }
   }
 
-  async acquirePage(key: PageKey): Promise<CdpPage> {
+  async acquirePage(key: PageKey, options: AcquirePageOptions): Promise<CdpPage> {
     if (!this.isConnected()) await this.connect();
     const tabs = this.#tabs;
     if (tabs === undefined) {
@@ -356,12 +318,42 @@ export class BrowserSession implements Session {
       });
     }
 
-    const page = await tabs.acquire(key, this.#anchorUrl());
+    // The window opens here, on demand, with the page this tool actually wants:
+    // a tab is never parked on a blank page waiting for a navigation.
+    const page = await tabs.acquire(key, options.url);
+    await this.#probeWebdriver(page);
     if (this.#wantsFocus(key)) {
       await page.bringToFront();
       this.#focusedOnce.add(key);
     }
     return page;
+  }
+
+  /**
+   * Attach only: a browser an automation tool started carries
+   * `navigator.webdriver`. The first tab we open is the first moment we can ask,
+   * and the answer is remembered for the rest of the session (S12.1).
+   */
+  async #probeWebdriver(page: CdpPage): Promise<void> {
+    if (this.#webdriver !== null) return;
+    let webdriver: unknown;
+    try {
+      webdriver = await page.evaluate<unknown>("navigator.webdriver");
+    } catch (error) {
+      this.#warn("webdriver_probe_failed", `could not read navigator.webdriver: ${describeError(error)}`);
+      return;
+    }
+    if (webdriver !== true) {
+      this.#webdriver = false;
+      return;
+    }
+    const brand = browserBrandFor(this.#cdp?.endpoint.profileDir);
+    throw fail("E_CDP_UNAVAILABLE", "connect", {
+      message: "navigator.webdriver is true on the CDP-attached tab",
+      hint:
+        "this browser was started by an automation tool; close it and attach to your normal " +
+        `profile via ${inspectUrl(brand)} → Allow — the extension never starts a browser itself`,
+    });
   }
 
   async releasePage(key: PageKey): Promise<void> {
@@ -376,10 +368,8 @@ export class BrowserSession implements Session {
     this.#client = undefined;
     this.#cdp = undefined;
     this.#focusedOnce.clear();
+    this.#webdriver = null;
     this.#state = "idle";
-    this.#cancelIdleHandback();
-    this.#panel?.close();
-    this.#panelState = undefined;
 
     try {
       await tabs?.releaseAll();
@@ -418,7 +408,7 @@ export class BrowserSession implements Session {
       state: this.#state,
       endpoint: state.endpoint,
       browser: state.browser,
-      webdriver: state.webdriver,
+      webdriver: this.#webdriver,
       windowId: tabs?.windowId() ?? null,
       ownedTargets: tabs?.ownedInfo() ?? [],
       focusedOnce: [...this.#focusedOnce],
@@ -433,10 +423,6 @@ export class BrowserSession implements Session {
 
   lockPath(): string {
     return this.#lock.path;
-  }
-
-  anchorPage(): CdpPage | null {
-    return this.#tabs?.anchor()?.page ?? null;
   }
 
   pageFor(key: PageKey): CdpPage | null {
@@ -456,107 +442,12 @@ export class BrowserSession implements Session {
     return await captureBytes(client, url, o);
   }
 
-  // --- panel and follow-focus ---------------------------------------------
-
-  async announce(update: WorkAnnouncement): Promise<void> {
-    if (!this.isConnected()) return;
-
-    if (this.#panel !== undefined) {
-      const previous =
-        this.#panelState ?? initialPanelState({ sessionId: this.#sessionId, now: this.#clock.now() });
-      this.#panelState = applyAnnouncement(previous, update, {
-        sessionId: this.#sessionId,
-        now: this.#clock.now(),
-      });
-      await this.#panel.publish(this.#panelState);
-    }
-
-    await this.#applyFollow(update);
-  }
-
-  async #paintPanel(state: PanelState): Promise<boolean> {
-    const anchor = this.#tabs?.anchor();
-    if (anchor === undefined) return false;
-    try {
-      const painted = await anchor.page.evaluate<unknown>(renderPanelExpression(state));
-      return painted !== false;
-    } catch (error) {
-      if (!this.#panelWarned) {
-        this.#panelWarned = true;
-        this.#warn("panel_paint_failed", `could not paint the anchor panel: ${describeError(error)}`);
-      }
-      return false;
-    }
-  }
-
-  async #applyFollow(update: WorkAnnouncement): Promise<void> {
-    const policy = this.#config.window.follow;
-    if (this.#config.window.focus === "never" || policy === "never") return;
-
-    if (policy === "anchor") {
-      this.#cancelIdleHandback();
-      await this.#raiseAnchor();
-      return;
-    }
-
-    const working =
-      update.stage === "navigate" ||
-      update.stage === "settle" ||
-      update.stage === "extract" ||
-      update.stage === "read";
-    if (working) {
-      this.#cancelIdleHandback();
-      await this.#raiseWork(update.engine ?? null, update.page ?? null);
-      return;
-    }
-
-    // Only `done` hands the screen back. An `error` may be a captcha wall that
-    // the user has to solve in the work tab; stealing focus back would fight them.
-    if (update.stage === "done") this.#scheduleIdleHandback();
-  }
+  // --- focus ---------------------------------------------------------------
 
   /**
-   * Raise the tab a stage belongs to: an engine work tab, or a read slot when
-   * the announcement names one. Never a foreign tab: `pageFor` only answers for
-   * tabs this pool created (S12.3).
+   * Raise the newest tab this extension opened (`/web-focus`). A tab the user
+   * closed is skipped; a foreign tab is never raised (S12.3).
    */
-  async #raiseWork(engine: EngineId | null, slot: PageKey | null = null): Promise<void> {
-    const key = slot ?? engine;
-    const page = key === null ? undefined : this.#tabs?.pageFor(key);
-    if (page === undefined) return;
-    try {
-      await page.bringToFront();
-    } catch (error) {
-      this.#warn("focus_failed", `could not raise the ${engine} tab: ${describeError(error)}`);
-    }
-  }
-
-  async #raiseAnchor(): Promise<void> {
-    const anchor = this.#tabs?.anchor();
-    if (anchor === undefined || !this.isConnected()) return;
-    try {
-      await anchor.page.bringToFront();
-    } catch (error) {
-      this.#warn("focus_failed", `could not raise the anchor tab: ${describeError(error)}`);
-    }
-  }
-
-  #cancelIdleHandback(): void {
-    this.#idleGeneration += 1;
-  }
-
-  #scheduleIdleHandback(): void {
-    const generation = ++this.#idleGeneration;
-    const idleMs = Math.max(0, Math.floor(this.#config.window.idleMs));
-    void this.#clock
-      .sleep(idleMs)
-      .then(async () => {
-        if (generation !== this.#idleGeneration) return;
-        await this.#raiseAnchor();
-      })
-      .catch(() => undefined);
-  }
-
   async focus(): Promise<void> {
     const client = this.#client;
     if (this.#cdp === undefined || client === undefined) {
@@ -574,31 +465,16 @@ export class BrowserSession implements Session {
     }
 
     const tabs = this.#tabs;
-    if (tabs === undefined) return;
-    const pages: CdpPage[] = [];
-    for (const target of tabs.ownedInfo()) {
-      if (target.key !== null && live.has(target.targetId)) {
-        const page = tabs.pageFor(target.key);
-        if (page !== undefined) pages.push(page);
-      }
-    }
-    const anchor = tabs.anchor();
-    if (pages.length === 0 && anchor !== undefined && live.has(anchor.targetId)) pages.push(anchor.page);
-
-    for (const page of pages) {
-      try {
-        await page.bringToFront();
-      } catch (error) {
-        this.#warn("focus_failed", `could not raise an owned target: ${describeError(error)}`);
-      }
+    const newest = tabs?.newest();
+    if (tabs === undefined || newest === undefined || !live.has(newest.targetId)) return;
+    try {
+      await newest.page.bringToFront();
+    } catch (error) {
+      this.#warn("focus_failed", `could not raise an owned target: ${describeError(error)}`);
     }
   }
 
   // --- state ---------------------------------------------------------------
-
-  #anchorUrl(): string {
-    return this.#config.window.panel ? panelFileUrl() : ANCHOR_BLANK_PAGE;
-  }
 
   #wantsFocus(key: PageKey): boolean {
     const policy: FocusPolicy = this.#config.window.focus;
@@ -615,7 +491,7 @@ export class BrowserSession implements Session {
         hint: "call connect() (or run /web-doctor) before using the browser",
       });
     }
-    return { endpoint: state.endpoint, browser: state.browser, webdriver: state.webdriver };
+    return { endpoint: state.endpoint, browser: state.browser, webdriver: this.#webdriver };
   }
 
   async #dropDeadSession(): Promise<string[]> {
@@ -628,8 +504,7 @@ export class BrowserSession implements Session {
     this.#cdp = undefined;
     this.#state = "idle";
     this.#focusedOnce.clear();
-    this.#cancelIdleHandback();
-    this.#panelState = undefined;
+    this.#webdriver = null;
 
     if (client !== undefined) {
       try {
@@ -653,8 +528,7 @@ export class BrowserSession implements Session {
     this.#client = undefined;
     this.#cdp = undefined;
     this.#focusedOnce.clear();
-    this.#cancelIdleHandback();
-    this.#panelState = undefined;
+    this.#webdriver = null;
 
     try {
       await tabs?.releaseAll();

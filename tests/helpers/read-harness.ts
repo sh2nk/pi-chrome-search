@@ -28,6 +28,8 @@ export interface ReadHarness {
   config: Config;
   artifacts: ArtifactInput[];
   acquired: string[];
+  /** The URL each acquired slot was opened with (S12.1: never a blank tab). */
+  openedUrls: string[];
   released: string[];
   pages: Map<string, FakePage>;
   /** Get or create the page for one read slot. */
@@ -38,13 +40,12 @@ export function createReadHarness(options: ReadHarnessOptions = {}): ReadHarness
   const clock = new FakeClock();
   const config: Config = structuredClone(DEFAULT_CONFIG);
   config.window.focus = "never";
-  config.window.follow = "never";
-  config.window.panel = false;
   config.artifacts.enabled = true;
   options.configure?.(config);
 
   const pages = options.pages ?? new Map<string, FakePage>();
   const acquired: string[] = [];
+  const openedUrls: string[] = [];
   const released: string[] = [];
   const artifacts: ArtifactInput[] = [];
 
@@ -80,8 +81,9 @@ export function createReadHarness(options: ReadHarnessOptions = {}): ReadHarness
     connect: async () => {
       throw new Error("connect is not part of this offline test");
     },
-    acquirePage: async (key: string): Promise<CdpPage> => {
+    acquirePage: async (key: string, options: { url: string }): Promise<CdpPage> => {
       acquired.push(key);
+      openedUrls.push(options.url);
       return page(key);
     },
     releasePage: async (key: string): Promise<void> => {
@@ -105,5 +107,5 @@ export function createReadHarness(options: ReadHarnessOptions = {}): ReadHarness
     clock,
   };
 
-  return { deps, clock, config, artifacts, acquired, released, pages, page };
+  return { deps, clock, config, artifacts, acquired, openedUrls, released, pages, page };
 }

@@ -26,11 +26,8 @@ naming the dotted path.
 | `cdp.ws` | `null` | null or non-empty string | Explicit WebSocket URL; `null` means discover. |
 | `cdp.connectTimeoutMs` | `5000` | integer ≥ 1 | Per-attempt connect budget. |
 | `cdp.attachWaitMs` | `60000` | integer 0..600000 | How long to wait for the CDP Allow click before `E_CDP_AWAITING_ALLOW`; `0` disables the wait. |
-| `window.focus` | `"session"` | one of `session`, `always`, `never` | `session` raises on the first search, `always` on every stage, `never` never. |
+| `window.focus` | `"session"` | one of `session`, `always`, `never` | `session` raises the tab we open, `always` every tab, `never` nothing. |
 | `window.raiseOnPrompt` | `"auto"` | one of `auto`, `never` | Best-effort raise while the Allow prompt waits; `never` keeps the session passive. |
-| `window.panel` | `true` | boolean | Host the local anchor control panel (`assets/anchor.html`). |
-| `window.follow` | `"work"` | one of `work`, `anchor`, `never` | `work` raises the work tab, `anchor` the panel tab, `never` nothing. |
-| `window.idleMs` | `1500` | integer 0..60000 | Delay before the anchor returns after a stage ends. |
 | `humanize` | `"auto"` | one of `auto`, `always`, `typing` | `auto` types the first search per session, `always` every search, `typing` uses per-engine profiles. |
 | `engines.google.enabled` | `true` | boolean | Use Google. |
 | `engines.google.lang` | `"auto"` | non-empty string | `hl`; `auto` omits it. |
