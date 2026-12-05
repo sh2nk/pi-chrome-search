@@ -65,7 +65,7 @@ src/session/             one session lifecycle: discover, attach, lock, tab pool
 src/cdp/                 raw WS client, navigation commit, document access, humanize
 src/engines/             google, duckduckgo, yandex, images: buildUrl + extractor + canaries
 src/extract/             readability, urls, goto, pdf, compact (all caps here)
-src/runtime/             errors, codes, artifacts, limiter (pacing only), cache, host, log, notify, panel
+src/runtime/             errors, codes, artifacts, limiter (pacing only), cache, host, log, notify
 src/tools/               search, read, images, research, doctor
 src/commands/            /web-doctor, /web-focus
 scripts/                 audit.mjs, release.mjs, gen-config-doc.mjs, gen-errors-doc.mjs, gen-readme.mjs

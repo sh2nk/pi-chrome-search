@@ -225,14 +225,15 @@ Arguments: `url` (public http/https), `offset` ≥0 (default 0), `maxChars` ≥1
 
 ## 12. UX of the visible window
 
-- **S12.1** One owned window, one work tab per engine and per read slot, plus an anchor tab with the local control panel
-  (`assets/anchor.html`, painted by a one-off `Runtime.evaluate`).
-- **S12.2** Raised per `window.focus` (`session|always|never`), handed back per `window.follow`/`window.idleMs`; `"never"`
-  dominates.
-- **S12.3** Tabs we did not open are never closed; the last tab closes the window, so the anchor exists.
-- **S12.4** A wall surfaces the window and leaves the page for the human; the extension does not steal focus back
-  mid-solve.
-- **S12.5** The panel shows engine, query, stage, pace and daily counters; a dead panel never fails a search.
+- **S12.1** The window opens on demand: the first tab is created with its own page (`createTarget(url,
+  {newWindow:true})`), later tabs join it (placement verified by `Browser.getWindowForTarget`); never `about:blank`.
+- **S12.2** The newest tab we opened stays in front until another is created or released; `window.focus` only decides
+  whether opening one raises it. There is no hand-back.
+- **S12.3** Tabs we did not open are never closed; a tab or a whole window the user closed is forgotten and recreated on
+  the next acquire (`tab_lost`), never reported as an error.
+- **S12.4** A wall surfaces the window and leaves the page for the human; no focus is stolen mid-solve.
+- **S12.5** No home screen and no announcement channel: a tab shows the page the tool asked for, status lives in the tool
+  result and `/web-doctor`; `navigator.webdriver` is probed once, on the first tab opened.
 
 ## 13. Config, docs and tests
 
@@ -269,8 +270,7 @@ Arguments: `url` (public http/https), `offset` ≥0 (default 0), `maxChars` ≥1
 
 ## 15. Decisions (settled)
 
-Owner decisions, 2026-11-13; the rationale and consequences live in the requirements they change. Changing one requires
-owner approval.
+Owner decisions, 2026-11-13; the rationale lives in the requirements they change. Changing one requires owner approval.
 
 - **D1** Classifier and all built-in quality gates deleted; no rules layer either.
 - **D2** No `freshness` argument; the agent narrows with query operators, taught by `promptGuidelines`.
@@ -281,25 +281,25 @@ owner approval.
 - **D7** Budgets 60000 / 30000 / 300000 ms; descriptions ≤1200; operator guideline ≤400.
 - **D8** No daily caps, no persisted rate state, no `E_RATE_LIMITED`; pacing + one in-flight per engine.
 - **D9** v2.0.0 (breaking surface, config and error taxonomy).
-- **D10** *(recovered from the code; was referenced but never recorded)* `auto` = primary engines in canonical order
-  google → duckduckgo → yandex; an explicit list keeps the caller's order and merges.
+- **D10** *(recovered from the code; never recorded)* `auto` = primary engines in canonical order google → duckduckgo → yandex.
 - **D11** Engine classes (owner, 2026-11-15): primary engines may appear in `auto`; special engines (one site, not the
-  web) are reachable only by explicit intent (`engines: "avito"`). A marketplace listing is not an answer to "search the
-  web", so it must never be automatic.
+  web) need explicit intent (`engines: "avito"`) — a marketplace listing is not an answer to "search the web".
 - **D12** Avito is a special engine: `enabled:false`, `location:"all"` (Avito's all-Russia slug; `rossiya` redirects to
   it), no AI block (`summary` flagged), typed warm-up on the configured region's home, pacing 6–12 s. The disabled hint
-  names `config.engines.avito.enabled` and the `web-search.json` path, because the expected workflow is a user asking
-  their agent to enable it.
-- **D13** Card facts (`SerpItem.facts`, S7.7) and `RawSerp.notice` (S7.6) are additive: price/
-  availability/rating/location become short strings copied from the card, never composed; a fallback result set gets one
-  authored line. Avito: price/place/age; Ozon: price/score/count; Google: price + rating; Yandex: shop rating.
+  names `config.engines.avito.enabled` and the config path: the workflow is a user asking their agent to enable it.
+- **D13** Card facts (`SerpItem.facts`, S7.7) and `RawSerp.notice` (S7.6) are additive: price/availability/rating/location
+  are short strings copied from the card, never composed. Avito: price/place/age; Ozon: price/score/count; Google: price + rating.
 - **D14** Ozon is the second special engine (owner request, 2026-11-16): `enabled:false`, no region key, no AI block
   (`summary` flagged), warm-up on `https://www.ozon.ru/`, pacing 6–12 s, product links stripped of every query parameter.
-  Its wall markup was **not** captured (provoking the firewall is forbidden), so those markers are defensive,
-  `docs/engines.md` says so, and a block-page capture from the owner replaces them.
+  Its wall markup was **not** captured (provoking the firewall is forbidden), so those markers are defensive until the
+  owner supplies a block-page capture.
 - **D15** Tool guidance is action-first (owner request, 2026-11-14): describe a marketplace as "only when named", never
-  "opt-in, enable it in `web-search.json` first", and have `web_doctor` advertise and print the config path. The old
-  wording sent an agent hunting for the file before its first search although both marketplaces were enabled (S3.7).
+  "opt-in, enable it first", and have `web_doctor` advertise and print the config path — the old wording sent an agent
+  hunting for the file (S3.7).
+- **D16** No home screen (owner request, 2026-11-17): the anchor tab, `assets/anchor.html` and the announcement channel
+  are deleted, with `window.panel`, `window.follow` and `window.idleMs`. The window opens with the first tab that needs
+  it; every tab we open joins it and the newest stays in front until another is created. Ships as a patch, not a major
+  (owner, 2026-11-17): three keys, no behaviour anyone depends on.
 
 ## Appendix — v1 defect ledger (why each requirement exists)
 
