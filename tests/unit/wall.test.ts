@@ -48,7 +48,7 @@ function singleEngineHarness(wall: Wall) {
 
 test("D5/S8.5 a wall is E_WALL at once: surfaced once, one artifact, no timer", async () => {
   const { rig, google, navigationsAtWall } = singleEngineHarness(WALL);
-  await rig.deps.cdp.acquirePage("google");
+  await rig.deps.cdp.acquirePage("google", { url: "https://example.test/" });
   const page = rig.pages.get("google");
   assert.ok(page !== undefined);
 
@@ -108,7 +108,7 @@ test("D5 a wall that breaks the settle marker is still E_WALL, not a timeout", a
       config.engines.yandex = { ...config.engines.yandex, enabled: false };
     },
   });
-  await rig.deps.cdp.acquirePage("google");
+  await rig.deps.cdp.acquirePage("google", { url: "https://example.test/" });
   const page = rig.pages.get("google");
   assert.ok(page !== undefined);
 
@@ -144,7 +144,7 @@ test("S4.1/D5 a wall in a coverage set is reported per engine and its tab keeps 
     yandexNavigationsAtWall = rig.pages.get("yandex")?.navigations().length ?? -1;
     return { ...WALL, url: "https://yandex.example.test/showcaptcha" };
   };
-  await rig.deps.cdp.acquirePage("yandex");
+  await rig.deps.cdp.acquirePage("yandex", { url: "https://example.test/" });
   const yandexPage = rig.pages.get("yandex");
   assert.ok(yandexPage !== undefined);
 

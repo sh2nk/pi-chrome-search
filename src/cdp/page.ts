@@ -145,6 +145,12 @@ export function createCdpPage(
   // Seed from the target so a page created right after `createTarget`/`attach`
   // reports the URL Chrome knows instead of an empty string.
   let lastUrl = opts.initialUrl ?? client.targetUrlFor(targetId) ?? "";
+  /**
+   * The URL this tab was opened with, until a navigation claims it. A caller that
+   * opens a tab with its first page and then navigates to that same page must
+   * not ask the site twice (S12.1): the opening request is already in flight.
+   */
+  let openingUrl: string | undefined = lastUrl;
   let enabledSessionId: string | undefined;
   let knownSessionId: string | undefined;
   let lost: WebSearchError | undefined;
@@ -396,6 +402,9 @@ export function createCdpPage(
           if (settled || committed) return;
           committed = true;
           lastUrl = committedUrl;
+          // Whatever committed, the opening request is no longer in flight: a
+          // tab opened with X and navigated to Y must not keep claiming X (S12.1).
+          openingUrl = undefined;
           if (fallbackTimer !== undefined) {
             clearTimeout(fallbackTimer);
             fallbackTimer = undefined;
@@ -477,6 +486,48 @@ export function createCdpPage(
           if (typeof current === "string" && sameNavigatedUrl(current, url)) commit(current);
         };
 
+        /**
+         * The document this tab is really showing, or `undefined` while it is
+         * still the initial empty document. `about:blank` reports readyState
+         * "complete", so it can never be accepted as a loaded page.
+         */
+        const openedDocument = (href: unknown): string | undefined => {
+          if (typeof href !== "string" || href.trim() === "") return undefined;
+          if (href.startsWith("about:")) return undefined;
+          return href;
+        };
+
+        /**
+         * Wait for the document `Target.createTarget` started loading, without
+         * asking the site for it a second time (S12.1). The commit of that
+         * opening navigation is not replayed to a session that attached after it
+         * started, so the document itself is the only signal: poll `location.href`
+         * until it left `about:blank`, then treat it as the commit. A redirect is
+         * a valid answer — `Page.navigate` would have reported the same landing.
+         */
+        const pollOpeningDocument = async (): Promise<void> => {
+          while (!settled && !committed) {
+            let href: unknown;
+            try {
+              href = await evaluateRaw<unknown>("location.href");
+            } catch {
+              href = undefined; // the navigation is swapping contexts: retry
+            }
+            if (settled || committed) return;
+            const landed = openedDocument(href);
+            if (landed !== undefined) {
+              commit(landed);
+              return;
+            }
+            if (Date.now() >= deadline) return; // the deadline timer reports it
+            await sleepFor(
+              Math.min(READY_STATE_POLL_MS, Math.max(1, deadline - Date.now())),
+              undefined,
+              { ref: false },
+            );
+          }
+        };
+
         const begin = async (): Promise<void> => {
           const tree = await client.send<Record<string, unknown>>("Page.getFrameTree", {}, sessionId);
           if (settled) return;
@@ -484,6 +535,18 @@ export function createCdpPage(
           preLoaderId = main.loaderId;
           frameFilter = main.frameId;
 
+          if (openingUrl === url) {
+            // Chrome is already loading this exact document for the tab, so a
+            // second request would ask the site twice. The tab may still show its
+            // initial empty document though: wait for the real one, then readiness.
+            openingUrl = undefined;
+            void pollOpeningDocument();
+            return;
+          }
+
+          // The opening request is superseded: never let it suppress a later
+          // navigation back to the URL the tab was created with.
+          openingUrl = undefined;
           const response = await client.send<NavigateResponse>("Page.navigate", { url }, sessionId);
           if (settled) return;
 

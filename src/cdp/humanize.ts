@@ -340,6 +340,23 @@ function shouldFocus(policy: HumanSearchOptions["focus"], firstInSession: boolea
   }
 }
 
+/**
+ * The page a search tab should open with, so the first request is the one the
+ * user watches and no tab is ever parked on a blank page: the engine home for a
+ * typed search, the SERP for a fast one.
+ */
+export function entryUrl(o: {
+  serpUrl: string;
+  homeUrl: string;
+  typeOn?: "home" | "serp";
+  mode: "auto" | "always" | "typing";
+  firstInSession: boolean;
+}): string {
+  const typedPath = o.mode === "typing" || o.mode === "always" || o.firstInSession;
+  if (!typedPath || o.typeOn === "serp") return o.serpUrl;
+  return o.homeUrl;
+}
+
 /** Code points, not UTF-16 units: an emoji must not count as two characters. */
 function queryLength(query: string): number {
   return [...query].length;

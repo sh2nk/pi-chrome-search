@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { humanSearch } from "../../src/cdp/humanize.ts";
+import { entryUrl, humanSearch } from "../../src/cdp/humanize.ts";
 import type { CdpPage } from "../../src/cdp/types.ts";
 import { DEFAULT_CONFIG, type Config } from "../../src/config/index.ts";
 import { createEngineRegistry } from "../../src/engines/index.ts";
@@ -249,4 +249,33 @@ test("humanSearch submits the box when it holds exactly the query", async () => 
   assert.equal(result.typed, true);
   assert.equal(result.fellBackToSerp, false);
   assert.deepEqual(page.presses().filter((key) => key === "Enter"), ["Enter"], "the verified query is submitted");
+});
+
+test("S12.1 the tab opens on the URL the tool will navigate to, so nothing loads twice", async () => {
+  const typed = entryUrl({
+    serpUrl: SERP_URL,
+    homeUrl: HOME_URL,
+    typeOn: "home",
+    mode: "auto",
+    firstInSession: true,
+  });
+  assert.equal(typed, HOME_URL, "the typed path opens the box, not the SERP");
+
+  const second = entryUrl({
+    serpUrl: SERP_URL,
+    homeUrl: HOME_URL,
+    typeOn: "home",
+    mode: "auto",
+    firstInSession: false,
+  });
+  assert.equal(second, SERP_URL, "a non-typed search opens its SERP");
+
+  const serpTyped = entryUrl({
+    serpUrl: SERP_URL,
+    homeUrl: HOME_URL,
+    typeOn: "serp",
+    mode: "typing",
+    firstInSession: true,
+  });
+  assert.equal(serpTyped, SERP_URL, "a SERP-box engine types on the SERP it opened");
 });

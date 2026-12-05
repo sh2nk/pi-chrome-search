@@ -157,8 +157,9 @@ export function createHarness(options: HarnessOptions): Harness {
       connect: async () => {
         throw new Error("connect is not part of this offline test");
       },
-      acquirePage: async (key: string) => {
+      acquirePage: async (key: string, options: { url: string }) => {
         const id = key as EngineId;
+        void options;
         let page = pages.get(id);
         if (page === undefined) {
           page = new FakePage({ url: `https://${id}.example.test/`, text: "results", clock });

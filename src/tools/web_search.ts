@@ -28,7 +28,7 @@
 
 import { Type, type Static } from "typebox";
 
-import { humanSearch, type HumanSearchResult } from "../cdp/humanize.ts";
+import { entryUrl, humanSearch, type HumanSearchResult } from "../cdp/humanize.ts";
 import { pageLockFor } from "../session/index.ts";
 import { waitForAi, type AiWaitResult } from "../cdp/ai-wait.ts";
 import type { CdpPage } from "../cdp/types.ts";
@@ -55,7 +55,6 @@ import { fail, renderToolFailure, toFailure } from "../runtime/errors.ts";
 import type { FailureFallback, FailureJson, ToolTextBlock } from "../runtime/errors.ts";
 import { saveFailureArtifact } from "../runtime/artifacts.ts";
 import { createCallBudget, raceSignal, type CallBudget } from "../runtime/budget.ts";
-import { announceWork, type PanelCounter } from "../runtime/panel.ts";
 import type { Clock } from "../runtime/types.ts";
 import type { ToolDeps } from "./types.ts";
 
@@ -719,20 +718,6 @@ function serializeJsonWithin(data: Record<string, unknown>, maxChars: number): J
   };
 }
 
-/** P10: daily counters for the anchor panel. A limiter without stats must not fail a search. */
-function panelCounters(deps: ToolDeps): PanelCounter[] {
-  const counters: PanelCounter[] = [];
-  for (const id of ENGINE_IDS) {
-    try {
-      const stats = deps.limiter.stats(id);
-      counters.push({ engine: id, today: stats.today });
-    } catch {
-      // Observability only: the panel shows what it can.
-    }
-  }
-  return counters;
-}
-
 async function navigateAndSettle(
   page: CdpPage,
   engine: Engine,
@@ -921,17 +906,6 @@ async function runEngineLive(
 ): Promise<RawSerp> {
   const signal = budget.signal;
   budget.check("navigate", engine.id);
-  const pacing = deps.config.pacing[engine.id];
-  // P10-A: the query reaches the anchor before the pacing sleep, so the panel
-  // shows what is about to happen even when the limiter waits for seconds.
-  await announceWork(deps.cdp, {
-    engine: engine.id,
-    query: query.text,
-    stage: "pace",
-    pace: pacing,
-    counters: panelCounters(deps),
-  });
-
   try {
     await deps.limiter.acquire(engine.id, signal);
   } catch (error) {
@@ -939,28 +913,27 @@ async function runEngineLive(
   }
 
   budget.check("navigate", engine.id);
+  const firstInSession = !firstUse.has(engine.id);
+  const interaction = engine.interaction;
+  const useHuman = interaction !== undefined && (firstInSession || deps.config.humanize !== "auto");
+
+  const serpUrl = engine.buildUrl(query);
   let page: CdpPage;
   try {
-    page = await deps.cdp.acquirePage(engine.id);
+    page = await deps.cdp.acquirePage(engine.id, {
+      url: entryUrl({
+        serpUrl,
+        homeUrl: interaction?.homeUrlFor?.(query) ?? interaction?.homeUrl ?? serpUrl,
+        mode: deps.config.humanize,
+        firstInSession,
+        ...(interaction?.typeOn === undefined ? {} : { typeOn: interaction.typeOn }),
+      }),
+    });
   } catch (error) {
     throw asFailure(error, "connect", engine.id, signal);
   }
   holder.page = page;
   budget.check("navigate", engine.id);
-
-  const firstInSession = !firstUse.has(engine.id);
-  const interaction = engine.interaction;
-  const useHuman = interaction !== undefined && (firstInSession || deps.config.humanize !== "auto");
-
-  // The tab exists now: this is the first stage that can raise it under
-  // `window.follow: "work"`. The panel also gets the fresh daily counters.
-  await announceWork(deps.cdp, {
-    engine: engine.id,
-    query: query.text,
-    stage: "navigate",
-    pace: pacing,
-    counters: panelCounters(deps),
-  });
 
   /**
    * A wall page often does not satisfy the adapter's "results are ready" gate
@@ -1065,7 +1038,6 @@ async function runEngineLive(
   // PLAN-v2 P8-A: wait for the native summary *before* extracting. Bounded by
   // `search.aiWaitMs`, and skipped entirely by `summary:false` and by adapters
   // without a probe — a wait nobody asked for is pure latency.
-  await announceWork(deps.cdp, { engine: engine.id, stage: "extract" });
   let aiWait: AiWaitResult | undefined;
   if (query.summary === true && engine.ai !== undefined) {
     // A visible expand is opt-in (`search.aiExpand`) because it is a real click
@@ -1346,20 +1318,13 @@ export function createWebSearchTool(
               : undefined,
           ),
         );
-        await announceWork(deps.cdp, { engine: id, stage: "done" });
         // D10: stop at the first success in auto mode; only an explicit list (or
         // a multi-engine route) merges.
         if (!merge) break;
       } catch (error) {
         const failure = asFailure(error, "extract", id, signal);
-        await announceWork(deps.cdp, {
-          engine: id,
-          stage: "error",
-          error: { code: failure.details.code, ...(failure.details.hint === undefined ? {} : { hint: failure.details.hint }) },
-        });
-        // A wall keeps the work tab surfaced for the user to solve; every other
-        // failure hands the screen back to the panel.
-        if (failure.details.code !== "E_WALL") await announceWork(deps.cdp, { engine: id, stage: "done" });
+        // A wall keeps its tab in front for the user to solve (D5); nothing here
+        // moves the screen afterwards.
         firstFailure ??= failure;
         if (!FALLBACK_CODES.has(failure.details.code)) return failureResult(failure);
         if (merge) failed[id] = failure.details.code;

@@ -34,7 +34,7 @@ import { readFile, unlink } from "node:fs/promises";
 import { defaultLockPath, pageLockFor, parseLockRecord, pidAlive } from "../session/index.ts";
 import type { Session, SessionInfo } from "../session/index.ts";
 import type { CdpSource } from "../cdp/types.ts";
-import type { Config, FocusPolicy, FollowPolicy, HumanizeMode } from "../config/index.ts";
+import type { Config, FocusPolicy, HumanizeMode } from "../config/index.ts";
 import type { Engine, EngineId, EngineRegistry, Query, WallKind } from "../engines/types.ts";
 import { ENGINE_IDS } from "../engines/types.ts";
 import { ERROR_HINTS, type FailureDetails } from "./error-codes.ts";
@@ -197,7 +197,7 @@ export function createEngineProbe(options: EngineProbeOptions): EngineProbe {
       }
     }
     const query: Query = { text, n: 1, summary: false, ...probeLocale(id, options.config) };
-    const page = await options.connector.acquirePage(id);
+    const page = await options.connector.acquirePage(id, { url: engine.buildUrl(query) });
     await page.navigate(engine.buildUrl(query));
 
     try {
@@ -285,10 +285,6 @@ export interface DoctorConfigInfo {
   path: string;
   focus: FocusPolicy;
   humanize: HumanizeMode;
-  /** P10: the anchor panel and the follow-focus policy, so a report explains the window. */
-  panel: boolean;
-  follow: FollowPolicy;
-  idleMs: number;
   debug: boolean;
 }
 
@@ -1036,9 +1032,6 @@ export async function buildDoctorReport(
       path: deps.configPath,
       focus: deps.config.window.focus,
       humanize: deps.config.humanize,
-      panel: deps.config.window.panel,
-      follow: deps.config.window.follow,
-      idleMs: deps.config.window.idleMs,
       debug: deps.config.debug,
     },
     cdp,
@@ -1071,8 +1064,7 @@ export function renderDoctorText(
   lines.push(`generated ${report.generatedAt}`);
   lines.push(
     `config: ${tildify(report.config.path)} (focus=${report.config.focus}, ` +
-      `humanize=${report.config.humanize}, panel=${report.config.panel ? "on" : "off"}, ` +
-      `follow=${report.config.follow}, debug=${report.config.debug ? "on" : "off"})`,
+      `humanize=${report.config.humanize}, debug=${report.config.debug ? "on" : "off"})`,
   );
 
   const { cdp } = report;
