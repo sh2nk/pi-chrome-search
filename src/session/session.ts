@@ -151,6 +151,8 @@ export class BrowserSession implements Session {
   readonly #focusedOnce = new Set<PageKey>();
   /** `navigator.webdriver` on the first tab we opened; `null` until probed. */
   #webdriver: boolean | null = null;
+  /** The refusal, once seen: every later acquire fails the same way (S12.1). */
+  #webdriverRefusal: WebSearchError | undefined;
 
   constructor(options: SessionOptions) {
     this.#config = options.config;
@@ -309,6 +311,9 @@ export class BrowserSession implements Session {
   }
 
   async acquirePage(key: PageKey, options: AcquirePageOptions): Promise<CdpPage> {
+    // A refused browser stays refused: opening more tabs on an automation-started
+    // Chrome only leaves windows behind, so fail before the tab is created.
+    if (this.#webdriverRefusal !== undefined) throw this.#webdriverRefusal;
     if (!this.isConnected()) await this.connect();
     const tabs = this.#tabs;
     if (tabs === undefined) {
@@ -335,6 +340,7 @@ export class BrowserSession implements Session {
    * and the answer is remembered for the rest of the session (S12.1).
    */
   async #probeWebdriver(page: CdpPage): Promise<void> {
+    if (this.#webdriverRefusal !== undefined) throw this.#webdriverRefusal;
     if (this.#webdriver !== null) return;
     let webdriver: unknown;
     try {
@@ -348,12 +354,13 @@ export class BrowserSession implements Session {
       return;
     }
     const brand = browserBrandFor(this.#cdp?.endpoint.profileDir);
-    throw fail("E_CDP_UNAVAILABLE", "connect", {
+    this.#webdriverRefusal = fail("E_CDP_UNAVAILABLE", "connect", {
       message: "navigator.webdriver is true on the CDP-attached tab",
       hint:
         "this browser was started by an automation tool; close it and attach to your normal " +
         `profile via ${inspectUrl(brand)} → Allow — the extension never starts a browser itself`,
     });
+    throw this.#webdriverRefusal;
   }
 
   async releasePage(key: PageKey): Promise<void> {
@@ -369,6 +376,7 @@ export class BrowserSession implements Session {
     this.#cdp = undefined;
     this.#focusedOnce.clear();
     this.#webdriver = null;
+    this.#webdriverRefusal = undefined;
     this.#state = "idle";
 
     try {
@@ -465,8 +473,8 @@ export class BrowserSession implements Session {
     }
 
     const tabs = this.#tabs;
-    const newest = tabs?.newest();
-    if (tabs === undefined || newest === undefined || !live.has(newest.targetId)) return;
+    const newest = tabs?.newest((targetId) => live.has(targetId));
+    if (newest === undefined) return;
     try {
       await newest.page.bringToFront();
     } catch (error) {
@@ -505,6 +513,7 @@ export class BrowserSession implements Session {
     this.#state = "idle";
     this.#focusedOnce.clear();
     this.#webdriver = null;
+    this.#webdriverRefusal = undefined;
 
     if (client !== undefined) {
       try {
@@ -529,6 +538,7 @@ export class BrowserSession implements Session {
     this.#cdp = undefined;
     this.#focusedOnce.clear();
     this.#webdriver = null;
+    this.#webdriverRefusal = undefined;
 
     try {
       await tabs?.releaseAll();

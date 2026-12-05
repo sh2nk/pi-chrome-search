@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
+import { isWebSearchError } from "../../src/runtime/error-codes.ts";
 import { createSessionHarness, type SessionHarness } from "../helpers/session-harness.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -29,6 +30,17 @@ async function harness(
 }
 
 const OPEN = { url: "https://www.google.com/search?q=rust+async" };
+
+/** The failure details of a call that must not succeed. */
+async function failureOf(run: () => Promise<unknown>): Promise<{ code: string; stage: string }> {
+  try {
+    await run();
+  } catch (error) {
+    assert.ok(isWebSearchError(error), `expected a WebSearchError, got ${String(error)}`);
+    return { code: error.details.code, stage: error.details.stage };
+  }
+  throw new Error("expected the call to fail");
+}
 
 /** Every tab the pool created, in order. */
 function created(client: SessionHarness["client"]): Array<{ url: string; newWindow: boolean }> {
@@ -218,4 +230,41 @@ test("S12.1 no tab is ever parked on about:blank", async () => {
     false,
     "and nothing paints a home screen",
   );
+});
+test("S12.2 /web-focus raises the newest tab that is still alive", async () => {
+  const rig = await harness();
+  await rig.session.connect();
+  await rig.session.acquirePage("google", OPEN);
+  await rig.session.acquirePage("yandex", { url: "https://yandex.ru/search/?text=rust" });
+  const google = rig.targetFor("google");
+
+  // The user closed the newest tab; the next one in line is still ours and live.
+  rig.client.userCloseTarget(rig.targetFor("yandex"));
+  await rig.session.focus();
+
+  assert.deepEqual(rig.raises(), [google], "the newest live owned tab is raised, not nothing");
+});
+
+test("S12.1 an automation-started browser is refused once, not once per tab", async () => {
+  let probes = 0;
+  const rig = await harness({
+    evaluate: (expression) => {
+      if (expression.includes("navigator.webdriver")) {
+        probes += 1;
+        return true;
+      }
+      return false;
+    },
+  });
+  await rig.session.connect();
+
+  const first = await failureOf(() => rig.session.acquirePage("google", OPEN));
+  const second = await failureOf(() =>
+    rig.session.acquirePage("duckduckgo", { url: "https://duckduckgo.com/?q=rust" }),
+  );
+
+  assert.equal(first.code, "E_CDP_UNAVAILABLE");
+  assert.equal(second.code, "E_CDP_UNAVAILABLE");
+  assert.equal(probes, 1, "the browser is asked once, not once per acquired tab");
+  assert.equal(rig.session.info()?.ownedTargets.length, 1, "the refused acquire opens no second tab");
 });

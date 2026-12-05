@@ -1,12 +1,11 @@
 /**
- * Offline session harness for the window/panel behaviour (PLAN P7).
+ * Offline session harness for the owned window (S12).
  *
- * It builds the real `BrowserSession` over the in-memory CDP client, so focus,
- * follow, the idle hand-back and the anchor panel are exercised through the
- * production code paths with no socket, no Chrome and no user profile. The
- * recorder answers the two questions these tests ask: which owned tab was raised
- * (`Page.bringToFront`, mapped back to its target id) and which expressions the
- * anchor evaluated.
+ * It builds the real `BrowserSession` over the in-memory CDP client, so window
+ * placement, focus and tab lifetime are exercised through the production code
+ * paths with no socket, no Chrome and no user profile. The recorder answers the
+ * two questions these tests ask: which owned tab was raised (`Page.bringToFront`,
+ * mapped back to its target id) and which expressions a tab evaluated.
  */
 
 import assert from "node:assert/strict";
@@ -45,8 +44,6 @@ export interface SessionHarness {
   config: Config;
   /** Every `Logger.write` row, in order. */
   logs: Array<Record<string, unknown>>;
-  /** Target id of the anchor tab. */
-  anchorTarget(): string;
   /** Target id an owned key maps to (`"google"`, `"read"`, …). */
   targetFor(key: PageKey): string;
   /** Target ids raised by `Page.bringToFront`, in call order. */
@@ -93,9 +90,9 @@ export async function createSessionHarness(options: SessionHarnessOptions = {}):
     return undefined;
   }
 
-  function ownedTarget(key: PageKey | null): string {
+  function ownedTarget(key: PageKey): string {
     const target = session.info()?.ownedTargets.find((entry) => entry.key === key);
-    assert.ok(target !== undefined, `expected an owned target for ${String(key)}`);
+    assert.ok(target !== undefined, `expected an owned target for ${key}`);
     return target.targetId;
   }
 
@@ -116,7 +113,6 @@ export async function createSessionHarness(options: SessionHarnessOptions = {}):
     clock,
     config,
     logs,
-    anchorTarget: () => ownedTarget(null),
     targetFor: (key) => ownedTarget(key),
     raises: () => [...raiseTargets],
     evaluations: () =>

@@ -68,13 +68,21 @@ export class TabPool {
     return this.#pages.get(key)?.page;
   }
 
-  /** The most recently created live tab, so `/web-focus` raises the live one. */
-  newest(): OwnedTab | undefined {
-    let newest: OwnedTab | undefined;
-    // `Map` keeps insertion order and a reused tab is not reinserted, so the
-    // last entry is the newest tab this pool created.
-    for (const tab of this.#pages.values()) newest = tab;
-    return newest;
+  /**
+   * The most recently created tab this pool still counts as live, so
+   * `/web-focus` raises a tab that exists instead of the last one it made.
+   *
+   * `Map` keeps insertion order and a reused tab is not reinserted, so walking
+   * backwards visits the newest first. A tab the user closed stays in the map
+   * until the next acquire; `isLive` filters those out.
+   */
+  newest(isLive: (targetId: string) => boolean): OwnedTab | undefined {
+    const tabs = [...this.#pages.values()];
+    for (let index = tabs.length - 1; index >= 0; index -= 1) {
+      const tab = tabs[index];
+      if (tab !== undefined && isLive(tab.targetId)) return tab;
+    }
+    return undefined;
   }
 
   windowId(): number | null {
