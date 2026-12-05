@@ -2,10 +2,16 @@
  * Opt-in live smoke (AGENTS §6, PLAN V7.5).
  *
  * `PI_CHROME_LIVE=1 npm run test:live` — one query per engine, `n=2`, one run
- * each, no retries. A wall is reported as SKIP, never as a failure: the user may
- * be asked to solve a captcha, and hammering the profile is exactly what the
- * hard rules forbid. Without the env var every test skips, so `npm test` never
- * touches Chrome.
+ * each, no retries, plus one read of a public page. A wall is reported as SKIP,
+ * never as a failure: the user may be asked to solve a captcha, and hammering
+ * the profile is exactly what the hard rules forbid. Without the env var every
+ * test skips, so `npm test` never touches Chrome.
+ *
+ * The read is part of the smoke because a smoke of searches alone once hid a
+ * read regression: a search recovers from a tab that reported itself ready too
+ * early (it waits for a marker), a read does not. The live page cannot prove
+ * that race deterministically — `tests/unit/navigate.test.ts` owns the guard —
+ * but the read half of the product must at least be exercised once per run.
  *
  * This is also the honest replacement for the "3 engines, ai:yes/no, chars,
  * latency" table: it prints one line per engine in TAP output, and the line goes
@@ -70,7 +76,13 @@ interface SmokeResult {
   wall?: boolean;
 }
 
-async function runOnce(engine: EngineId, q: string): Promise<SmokeResult> {
+interface LiveToolSet {
+  tools: ReturnType<typeof createTools>;
+  connector: ReturnType<typeof createSession>;
+}
+
+/** One session and tool set per live test: the smoke shares nothing between runs. */
+function liveToolSet(): LiveToolSet {
   const env = process.env;
   const config = loadConfig({ env });
   const stateDir = join(env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent"), "web-search");
@@ -93,12 +105,21 @@ async function runOnce(engine: EngineId, q: string): Promise<SmokeResult> {
     log,
     clock,
   };
-  const tool = createTools({
+  const tools = createTools({
     getDeps: () => deps,
     getDoctorDeps: () => {
       throw new Error("live smoke does not run the doctor");
     },
-  }).find((candidate) => candidate.name === "web_search");
+  });
+  return { tools, connector };
+}
+
+/** A public page that does not care who reads it: the read path, not an engine. */
+const READ_URL = "https://example.com/";
+
+async function runOnce(engine: EngineId, q: string): Promise<SmokeResult> {
+  const { tools, connector } = liveToolSet();
+  const tool = tools.find((candidate) => candidate.name === "web_search");
   assert.ok(tool !== undefined);
 
   const started = Date.now();
@@ -165,3 +186,39 @@ for (const { engine, q } of enabledQueries()) {
     assert.ok(result.chars <= MAX_OUTPUT_CHARS, `${engine} returned ${result.chars} chars, cap ${MAX_OUTPUT_CHARS}`);
   });
 }
+
+
+test(
+  "live read: one public page, once",
+  { skip: LIVE ? false : "set PI_CHROME_LIVE=1 to read one live page" },
+  async () => {
+    const { tools, connector } = liveToolSet();
+    const tool = tools.find((candidate) => candidate.name === "web_read");
+    assert.ok(tool !== undefined);
+
+    const started = Date.now();
+    try {
+      const result = await tool.execute("live-read", { url: READ_URL, maxChars: 4000 }, undefined, undefined);
+      const text = result.content.map((block) => block.text ?? "").join("");
+      const details = result.details as { url?: unknown; finalUrl?: unknown; chars?: unknown; code?: unknown };
+      const failed = "isError" in result && result.isError === true;
+      const code = typeof details.code === "string" ? details.code : undefined;
+      const line =
+        `live read: ok=${String(!failed)} chars=${text.length} finalUrl=${String(details.finalUrl ?? "")} ` +
+        `${Date.now() - started}ms${code === undefined ? "" : ` code=${code}`}`;
+      console.log(line);
+
+      // A blocked landing is a page-state answer for the owner to look at, not a
+      // rate-limit problem: report it and stop. Never retry.
+      if (code === "E_WALL" || code === "E_CDP_UNAVAILABLE" || code === "E_BUSY") return;
+      assert.equal(failed, false, `read failed with ${code ?? "unknown"}`);
+      assert.ok(text.length > 0, "the read returned no text");
+      assert.ok(
+        (typeof details.chars === "number" ? details.chars : 0) > 0,
+        "the read reported zero extracted characters",
+      );
+    } finally {
+      await connector.releaseAll().catch(() => {});
+    }
+  },
+);
